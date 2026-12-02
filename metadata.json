@@ -1,0 +1,6 @@
+{
+  "name": "MirrorBridge",
+  "description": "Low-latency rootless USB OTG ADB screen mirroring and touch/keyboard remote control for Android devices, including broken-LCD rescue and lock-screen unlock controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

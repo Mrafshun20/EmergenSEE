@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">MirrorBridge</string>
+    <string name="cd_hero_illustration">Illustration of two smartphones linked by a USB-C cable mirroring a damaged screen</string>
+    <string name="cd_usb_icon">USB device icon</string>
+    <string name="cd_connect_action">Connect to USB ADB device</string>
+    <string name="cd_disconnect_action">Disconnect active ADB session</string>
+    <string name="cd_nav_connect">Connect tab</string>
+    <string name="cd_nav_mirror">Mirror tab</string>
+    <string name="cd_nav_diagnostics">Security and diagnostics tab</string>
+    <string name="cd_nav_settings">Settings tab</string>
+</resources>

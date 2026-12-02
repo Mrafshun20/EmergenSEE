@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android Debug Bridge (ADB) USB Interface: Vendor-Specific (0xFF), ADB Subclass (0x42), ADB Protocol (0x01) -->
+    <usb-device
+        class="255"
+        subclass="66"
+        protocol="1" />
+</resources>
