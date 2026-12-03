@@ -7,7 +7,11 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,12 +26,17 @@ import androidx.compose.material.icons.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Usb
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +56,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.AppLanguage
+import com.example.ui.ConnectionStage
 import com.example.ui.MirrorBridgeViewModel
 import com.example.ui.screens.ConnectDashboardScreen
 import com.example.ui.screens.DiagnosticsAndGuideScreen
@@ -54,7 +64,10 @@ import com.example.ui.screens.MirrorStageScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.strings.stringsFor
 import com.example.ui.theme.MirrorBridgeTheme
+import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.ObsidianCanvas
+import com.example.ui.theme.SignalCyan
+import com.example.ui.theme.SuccessMint
 
 private object Routes {
     const val CONNECT = "connect"
@@ -70,6 +83,18 @@ private data class NavItem(
     val unselectedIcon: ImageVector,
     val tag: String
 )
+
+@Composable
+private fun NavIcon(item: NavItem, selected: Boolean, showLiveBadge: Boolean) {
+    val icon = if (selected) item.selectedIcon else item.unselectedIcon
+    if (showLiveBadge) {
+        BadgedBox(badge = { Badge(containerColor = SuccessMint) }) {
+            Icon(imageVector = icon, contentDescription = item.label)
+        }
+    } else {
+        Icon(imageVector = icon, contentDescription = item.label)
+    }
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -137,23 +162,35 @@ private fun MirrorBridgeApp(viewModel: MirrorBridgeViewModel) {
                 contentWindowInsets = WindowInsets.safeDrawing,
                 bottomBar = {
                     if (!useNavigationRail) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ) {
-                            navItems.forEach { item ->
-                                val selected = currentRoute == item.route
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateTo(item.route) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = item.label
-                                        )
-                                    },
-                                    label = { Text(item.label) },
-                                    modifier = Modifier.testTag(item.tag)
-                                )
+                        Column {
+                            HorizontalDivider(color = HairlineBorder)
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                navItems.forEach { item ->
+                                    val selected = currentRoute == item.route
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTo(item.route) },
+                                        icon = {
+                                            NavIcon(
+                                                item = item,
+                                                selected = selected,
+                                                showLiveBadge = item.route == Routes.MIRROR &&
+                                                    state.connectionStage == ConnectionStage.CONNECTED
+                                            )
+                                        },
+                                        label = { Text(item.label, style = MaterialTheme.typography.labelLarge) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = SignalCyan,
+                                            selectedTextColor = SignalCyan,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag(item.tag)
+                                    )
+                                }
                             }
                         }
                     }
@@ -174,12 +211,21 @@ private fun MirrorBridgeApp(viewModel: MirrorBridgeViewModel) {
                                     selected = selected,
                                     onClick = { navigateTo(item.route) },
                                     icon = {
-                                        Icon(
-                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = item.label
+                                        NavIcon(
+                                            item = item,
+                                            selected = selected,
+                                            showLiveBadge = item.route == Routes.MIRROR &&
+                                                state.connectionStage == ConnectionStage.CONNECTED
                                         )
                                     },
-                                    label = { Text(item.label) },
+                                    label = { Text(item.label, style = MaterialTheme.typography.labelLarge) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = SignalCyan,
+                                        selectedTextColor = SignalCyan,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
                                     modifier = Modifier.testTag(item.tag)
                                 )
                             }
@@ -189,7 +235,11 @@ private fun MirrorBridgeApp(viewModel: MirrorBridgeViewModel) {
                     NavHost(
                         navController = navController,
                         startDestination = Routes.CONNECT,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        enterTransition = { fadeIn(tween(220)) },
+                        exitTransition = { fadeOut(tween(120)) },
+                        popEnterTransition = { fadeIn(tween(220)) },
+                        popExitTransition = { fadeOut(tween(120)) }
                     ) {
                         composable(Routes.CONNECT) {
                             ConnectDashboardScreen(
@@ -199,6 +249,7 @@ private fun MirrorBridgeApp(viewModel: MirrorBridgeViewModel) {
                                 onConnectDevice = viewModel::connectToDevice,
                                 onDisconnect = viewModel::disconnect,
                                 onOpenMirror = { navigateTo(Routes.MIRROR) },
+                                onDismissError = viewModel::dismissError,
                                 onToggleLanguage = viewModel::toggleLanguage
                             )
                         }

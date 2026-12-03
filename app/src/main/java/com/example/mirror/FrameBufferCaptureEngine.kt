@@ -40,7 +40,15 @@ class FrameBufferCaptureEngine(
 
     fun setSurface(surface: Surface?) {
         attachedSurface = surface
-        decoder?.attachSurface(surface)
+        val rebound = decoder?.attachSurface(surface) == true
+        if (rebound && surface != null) {
+            // The codec was rebuilt mid-GOP: restart the screenrecord segment so the first
+            // frame the new codec sees is a clean keyframe.
+            val stream = activeVideoStream
+            if (stream != null) {
+                scope.launch(Dispatchers.IO) { runCatching { stream.close() } }
+            }
+        }
     }
 
     fun start(
@@ -73,7 +81,7 @@ class FrameBufferCaptureEngine(
 
     suspend fun captureSingleSnapshot(): Bitmap? {
         return try {
-            val pngBytes = adb.execBinary("screencap -p", timeoutMs = 6_000)
+            val pngBytes = adb.execBinary("screencap -p", timeoutMs = 9_000)
             if (pngBytes.size > 24) {
                 val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
                 if (bmp != null) {
@@ -191,12 +199,12 @@ class FrameBufferCaptureEngine(
 
     private suspend fun readRawOrPngFrame(): Bitmap? {
         // First try raw RGBA8888 screencap (much faster than PNG encoding on target CPU)
-        val raw = runCatching { adb.execBinary("screencap", timeoutMs = 4_000) }.getOrNull()
+        val raw = runCatching { adb.execBinary("screencap", timeoutMs = 9_000) }.getOrNull()
         if (raw != null && raw.size >= 16) {
             parseRawScreencap(raw)?.let { return it }
         }
         // Fallback to PNG screencap -p
-        val png = runCatching { adb.execBinary("screencap -p", timeoutMs = 5_000) }.getOrNull()
+        val png = runCatching { adb.execBinary("screencap -p", timeoutMs = 9_000) }.getOrNull()
         return if (png != null && png.size > 24) {
             BitmapFactory.decodeByteArray(png, 0, png.size)
         } else null

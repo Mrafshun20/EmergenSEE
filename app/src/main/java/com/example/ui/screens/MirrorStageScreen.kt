@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.view.Surface
+import androidx.activity.compose.BackHandler
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,11 +32,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -50,6 +57,7 @@ import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -62,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,9 +84,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -91,6 +106,8 @@ import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.SignalCyan
 import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.TelemetryAmber
+import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.hypot
 
 @Composable
@@ -121,6 +138,15 @@ fun MirrorStageScreen(
         onDispose { hostView.keepScreenOn = false }
     }
 
+    val haptic = LocalHapticFeedback.current
+    val connectedAt = state.connectedAtMs
+    val uptimeText by produceState(initialValue = "", connectedAt) {
+        while (true) {
+            value = if (connectedAt == null) "" else formatElapsed(System.currentTimeMillis() - connectedAt)
+            delay(1_000)
+        }
+    }
+
     val target = state.connectedTarget
     if (state.connectionStage != ConnectionStage.CONNECTED || target == null) {
         DisconnectedMirrorEmptyState(
@@ -134,6 +160,21 @@ fun MirrorStageScreen(
     var showKeyboardBar by remember { mutableStateOf(false) }
     var textToSend by remember { mutableStateOf("") }
     var touchPoint by remember { mutableStateOf<Offset?>(null) }
+    var immersive by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = immersive) { immersive = false }
+
+    fun pressKey(key: RemoteKey) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onSendKey(key)
+    }
+
+    fun sendTypedText() {
+        if (textToSend.isNotEmpty()) {
+            onSendText(textToSend)
+            textToSend = ""
+        }
+    }
 
     Column(
         modifier = modifier
@@ -141,7 +182,7 @@ fun MirrorStageScreen(
             .background(Color.Black)
     ) {
         // Top Telemetry HUD
-        Surface(
+        if (!immersive) Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
             tonalElevation = 2.dp
         ) {
@@ -167,11 +208,23 @@ fun MirrorStageScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    val mbps = String.format("%.1f", state.decoderStats.bitrateKbps / 1000f)
+                    val mbps = String.format(Locale.US, "%.1f", state.decoderStats.bitrateKbps / 1000f)
+                    val fps = state.decoderStats.fps
+                    val fpsColor = when {
+                        fps >= 24 -> SuccessMint
+                        fps >= 12 -> TelemetryAmber
+                        fps > 0 -> CriticalCoral
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Text(
-                        text = "${state.decoderStats.fps} FPS • ${mbps} Mbps • ${target.width}x${target.height}",
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = fpsColor)) { append("$fps FPS") }
+                            append(" • $mbps Mbps • ${target.width}x${target.height}")
+                            if (uptimeText.isNotEmpty()) append(" • $uptimeText")
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = SignalCyan
+                        color = SignalCyan,
+                        maxLines = 1
                     )
                 }
 
@@ -188,6 +241,17 @@ fun MirrorStageScreen(
                             text = if (state.settings.captureMode == CaptureEngineMode.HYBRID_H264) "H.264" else "RAW",
                             style = MaterialTheme.typography.labelMedium,
                             color = TelemetryAmber
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { immersive = true },
+                        modifier = Modifier.testTag("enter_immersive_button")
+                    ) {
+                        Icon(
+                            Icons.Default.Fullscreen,
+                            contentDescription = strings.immersiveEnter,
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
 
@@ -241,7 +305,11 @@ fun MirrorStageScreen(
                     .fillMaxHeight()
                     .aspectRatio(aspectRatio, matchHeightConstraintsFirst = true)
                     .clip(RoundedCornerShape(14.dp))
-                    .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp))
+                    .border(
+                        1.dp,
+                        if (state.decoderStats.fps > 0) SignalCyan.copy(alpha = 0.45f) else HairlineBorder,
+                        RoundedCornerShape(14.dp)
+                    )
                     .background(Color(0xFF05070B))
                     .testTag("mirror_touch_surface")
                     .pointerInput(state.settings.useMotionEventStream, target.width, target.height) {
@@ -271,7 +339,12 @@ fun MirrorStageScreen(
                                         onMotionUp(endPos.x / w, endPos.y / h)
                                     } else {
                                         if (dist < 18f) {
-                                            onTap(endPos.x / w, endPos.y / h)
+                                            if (elapsed >= 450) {
+                                                // Long-press: a zero-length swipe held for the touch duration
+                                                onSwipe(startPos.x / w, startPos.y / h, startPos.x / w, startPos.y / h, elapsed)
+                                            } else {
+                                                onTap(endPos.x / w, endPos.y / h)
+                                            }
                                         } else {
                                             onSwipe(startPos.x / w, startPos.y / h, endPos.x / w, endPos.y / h, elapsed)
                                         }
@@ -332,6 +405,25 @@ fun MirrorStageScreen(
                     )
                 }
 
+                if (state.decoderStats.decodedFrames == 0L && state.fallbackBitmap == null) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = SignalCyan,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = strings.waitingFirstFrame,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 // Touch feedback indicator
                 if (state.settings.showTouchFeedback && touchPoint != null) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -350,10 +442,23 @@ fun MirrorStageScreen(
                     }
                 }
             }
+
+            if (immersive) {
+                FilledTonalIconButton(
+                    onClick = { immersive = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(40.dp)
+                        .testTag("exit_immersive_button")
+                ) {
+                    Icon(Icons.Default.FullscreenExit, contentDescription = strings.immersiveExit)
+                }
+            }
         }
 
         // Collapsible Broken-LCD Rescue Pad (PIN Unlock + D-Pad)
-        AnimatedVisibility(visible = state.showRescuePad) {
+        AnimatedVisibility(visible = state.showRescuePad && !immersive) {
             BrokenLcdRescuePanel(
                 strings = strings,
                 onSendKey = onSendKey,
@@ -363,7 +468,7 @@ fun MirrorStageScreen(
         }
 
         // Optional Keyboard Text Injector Bar
-        AnimatedVisibility(visible = showKeyboardBar) {
+        AnimatedVisibility(visible = showKeyboardBar && !immersive) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, HairlineBorder)
@@ -380,17 +485,26 @@ fun MirrorStageScreen(
                         onValueChange = { textToSend = it },
                         placeholder = { Text(strings.textInputHint, style = MaterialTheme.typography.bodySmall) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendTypedText() }),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("remote_text_input")
                     )
+                    IconButton(
+                        onClick = { pressKey(RemoteKey.DEL) },
+                        modifier = Modifier.testTag("remote_key_delete")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = strings.keyDelete)
+                    }
+                    IconButton(
+                        onClick = { pressKey(RemoteKey.ENTER) },
+                        modifier = Modifier.testTag("remote_key_enter")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardReturn, contentDescription = strings.keyEnter)
+                    }
                     Button(
-                        onClick = {
-                            if (textToSend.isNotEmpty()) {
-                                onSendText(textToSend)
-                                textToSend = ""
-                            }
-                        },
+                        onClick = { sendTypedText() },
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("send_remote_text_button")
@@ -402,7 +516,7 @@ fun MirrorStageScreen(
         }
 
         // Bottom Hardware & Navigation Control Dock
-        Surface(
+        if (!immersive) Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 4.dp
         ) {
@@ -413,27 +527,27 @@ fun MirrorStageScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ControlKeyButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", "key_back") {
-                    onSendKey(RemoteKey.BACK)
+                ControlKeyButton(Icons.AutoMirrored.Filled.ArrowBack, strings.keyBack, "key_back") {
+                    pressKey(RemoteKey.BACK)
                 }
-                ControlKeyButton(Icons.Default.Home, "Home", "key_home") {
-                    onSendKey(RemoteKey.HOME)
+                ControlKeyButton(Icons.Default.Home, strings.keyHome, "key_home") {
+                    pressKey(RemoteKey.HOME)
                 }
-                ControlKeyButton(Icons.Default.ViewCarousel, "Recents", "key_recents") {
-                    onSendKey(RemoteKey.APP_SWITCH)
+                ControlKeyButton(Icons.Default.ViewCarousel, strings.keyRecents, "key_recents") {
+                    pressKey(RemoteKey.APP_SWITCH)
                 }
-                ControlKeyButton(Icons.Default.PowerSettingsNew, "Power", "key_power", tint = TelemetryAmber) {
-                    onSendKey(RemoteKey.POWER)
+                ControlKeyButton(Icons.Default.PowerSettingsNew, strings.keyPower, "key_power", tint = TelemetryAmber) {
+                    pressKey(RemoteKey.POWER)
                 }
-                ControlKeyButton(Icons.AutoMirrored.Filled.VolumeDown, "Vol-", "key_vol_down") {
-                    onSendKey(RemoteKey.VOLUME_DOWN)
+                ControlKeyButton(Icons.AutoMirrored.Filled.VolumeDown, strings.keyVolDown, "key_vol_down") {
+                    pressKey(RemoteKey.VOLUME_DOWN)
                 }
-                ControlKeyButton(Icons.AutoMirrored.Filled.VolumeUp, "Vol+", "key_vol_up") {
-                    onSendKey(RemoteKey.VOLUME_UP)
+                ControlKeyButton(Icons.AutoMirrored.Filled.VolumeUp, strings.keyVolUp, "key_vol_up") {
+                    pressKey(RemoteKey.VOLUME_UP)
                 }
                 ControlKeyButton(
                     Icons.Default.Keyboard,
-                    "Keyboard",
+                    strings.keyKeyboard,
                     "toggle_keyboard_bar",
                     tint = if (showKeyboardBar) SignalCyan else MaterialTheme.colorScheme.onSurface
                 ) {
@@ -441,6 +555,18 @@ fun MirrorStageScreen(
                 }
             }
         }
+    }
+}
+
+private fun formatElapsed(ms: Long): String {
+    val total = (ms / 1_000).coerceAtLeast(0)
+    val h = total / 3_600
+    val m = (total % 3_600) / 60
+    val sec = total % 60
+    return if (h > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, sec)
     }
 }
 
@@ -480,6 +606,11 @@ private fun BrokenLcdRescuePanel(
                     placeholder = { Text(strings.rescuePinHint, style = MaterialTheme.typography.bodySmall) },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        onRescueUnlock(pinInput)
+                        pinInput = ""
+                    }),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("rescue_pin_input")

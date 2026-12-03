@@ -4,12 +4,14 @@ import com.example.adb.AdbConnectionManager
 import com.example.adb.AdbLogEntry
 import com.example.adb.AdbStream
 import com.example.adb.LogSeverity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class RemoteKey(val keyCode: Int, val label: String) {
     BACK(4, "BACK"),
@@ -30,91 +32,115 @@ enum class RemoteKey(val keyCode: Int, val label: String) {
 }
 
 /**
+ * Builds the `input text` shell command for [rawText].
+ * The payload is single-quoted so no shell metacharacter can break out; spaces become `%s`
+ * as required by Android's `input text`.
+ */
+internal fun buildInputTextCommand(rawText: String): String {
+    val encoded = rawText
+        .replace("'", "'\\''")
+        .replace(" ", "%s")
+    return "input text '$encoded'"
+}
+
+/**
  * Injects touch, drag/swipe, hardware keys, and text directly into the target device's
  * Android InputManager via rootless ADB shell (UID 2000 holds INJECT_EVENTS permission).
- * Uses a persistent shell stream for ultra-low-latency event forwarding without spawning
- * new processes per touch event.
+ *
+ * All commands flow through a single ordered queue consumed by one worker over a persistent
+ * shell stream, so DOWN / MOVE / UP events can never be re-ordered and no process is spawned
+ * per touch. Stale MOVE events are dropped when the link falls behind, keeping latency flat.
  */
 class RemoteInputController(
     private val adb: AdbConnectionManager,
     private val scope: CoroutineScope,
     private val onLog: (AdbLogEntry) -> Unit
 ) {
-    private val sendMutex = Mutex()
+    private companion object {
+        const val MAX_PENDING_MOVES = 4
+    }
+
+    private val queue = Channel<String>(Channel.UNLIMITED)
+    private val pending = AtomicInteger(0)
     private var persistentShell: AdbStream? = null
 
     @Volatile
     private var lastMoveTimeMs: Long = 0L
+
+    private val worker: Job = scope.launch(Dispatchers.IO) {
+        for (command in queue) {
+            try {
+                deliver(command)
+            } finally {
+                pending.decrementAndGet()
+            }
+        }
+    }
 
     private suspend fun ensureShell(): AdbStream {
         val existing = persistentShell
         if (existing != null && !existing.isClosed) return existing
         val fresh = adb.openStream("shell:")
         persistentShell = fresh
+        // The shell may echo output; drain it so the channel never accumulates garbage.
+        scope.launch(Dispatchers.IO) {
+            for (ignored in fresh.incomingChunks) { /* discard */ }
+        }
         return fresh
     }
 
-    private fun dispatchShellLine(command: String) {
-        scope.launch(Dispatchers.IO) {
-            sendMutex.withLock {
-                try {
-                    val shell = ensureShell()
-                    shell.writeText("$command\n")
-                } catch (e: Exception) {
-                    persistentShell = null
-                    // Fallback to one-shot exec if persistent shell dropped
-                    runCatching { adb.execText(command, timeoutMs = 3_000) }
-                        .onFailure {
-                            onLog(AdbLogEntry(tag = "INPUT", message = "Input failed: ${it.message}", severity = LogSeverity.WARN))
-                        }
+    private suspend fun deliver(command: String) {
+        try {
+            ensureShell().writeText("$command\n")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            persistentShell = null
+            // Fall back to a one-shot exec if the persistent shell dropped.
+            runCatching { adb.execText(command, timeoutMs = 3_000) }
+                .onFailure {
+                    onLog(AdbLogEntry(tag = "INPUT", message = "Input failed: ${it.message}", severity = LogSeverity.WARN))
                 }
-            }
         }
     }
 
+    private fun enqueue(command: String, droppable: Boolean = false) {
+        if (droppable && pending.get() > MAX_PENDING_MOVES) return
+        pending.incrementAndGet()
+        if (queue.trySend(command).isFailure) pending.decrementAndGet()
+    }
+
     fun sendTap(x: Int, y: Int) {
-        dispatchShellLine("input tap $x $y")
+        enqueue("input tap $x $y")
     }
 
     fun sendSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int = 220) {
-        dispatchShellLine("input swipe $x1 $y1 $x2 $y2 ${durationMs.coerceIn(60, 2000)}")
+        enqueue("input swipe $x1 $y1 $x2 $y2 ${durationMs.coerceIn(60, 2000)}")
     }
 
     fun sendMotionDown(x: Int, y: Int) {
         lastMoveTimeMs = System.currentTimeMillis()
-        dispatchShellLine("input motionevent DOWN $x $y")
+        enqueue("input motionevent DOWN $x $y")
     }
 
     fun sendMotionMove(x: Int, y: Int) {
         val now = System.currentTimeMillis()
         if (now - lastMoveTimeMs < 28L) return // ~35Hz throttle keeps USB ADB queue lag-free
         lastMoveTimeMs = now
-        dispatchShellLine("input motionevent MOVE $x $y")
+        enqueue("input motionevent MOVE $x $y", droppable = true)
     }
 
     fun sendMotionUp(x: Int, y: Int) {
-        dispatchShellLine("input motionevent UP $x $y")
+        enqueue("input motionevent UP $x $y")
     }
 
     fun sendKey(key: RemoteKey) {
-        dispatchShellLine("input keyevent ${key.keyCode}")
+        enqueue("input keyevent ${key.keyCode}")
     }
 
     fun sendText(rawText: String) {
         if (rawText.isEmpty()) return
-        // Escape shell metacharacters and encode spaces as %s per Android `input text` specification
-        val safe = buildString {
-            for (ch in rawText) {
-                when (ch) {
-                    ' ' -> append("%s")
-                    '\'', '"', '\\', ';', '&', '|', '$', '`', '(', ')', '<', '>', '*', '?', '!' -> {
-                        append('\\').append(ch)
-                    }
-                    else -> append(ch)
-                }
-            }
-        }
-        dispatchShellLine("input text $safe")
+        enqueue(buildInputTextCommand(rawText))
     }
 
     /**
@@ -142,6 +168,8 @@ class RemoteInputController(
     }
 
     fun close() {
+        queue.close()
+        worker.cancel()
         val shell = persistentShell
         persistentShell = null
         if (shell != null) {

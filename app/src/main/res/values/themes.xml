@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar">
+        <!-- Avoids a white flash before Compose draws its first frame -->
+        <item name="android:windowBackground">@color/obsidian_canvas</item>
+        <item name="android:colorBackground">@color/obsidian_canvas</item>
+    </style>
 </resources>

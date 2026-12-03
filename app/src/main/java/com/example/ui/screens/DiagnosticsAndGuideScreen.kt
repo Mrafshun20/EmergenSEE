@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -56,6 +58,7 @@ import com.example.ui.theme.CriticalCoral
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.SignalCyan
 import com.example.ui.theme.SuccessMint
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.TelemetryAmber
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -212,18 +215,29 @@ fun DiagnosticsAndGuideScreen(
                             Icon(Icons.Default.Terminal, contentDescription = null, tint = SignalCyan, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = strings.liveAdbConsoleTitle,
+                                text = "${strings.liveAdbConsoleTitle} (${state.logs.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                         }
-                        TextButton(
-                            onClick = onClearLogs,
-                            modifier = Modifier.testTag("clear_adb_logs_button")
-                        ) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(strings.clearLogsBtn)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = { clipboard.setText(AnnotatedString(formatLogsForClipboard(state.logs))) },
+                                enabled = state.logs.isNotEmpty(),
+                                modifier = Modifier.testTag("copy_adb_logs_button")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(strings.copyLogsBtn)
+                            }
+                            TextButton(
+                                onClick = onClearLogs,
+                                modifier = Modifier.testTag("clear_adb_logs_button")
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(strings.clearLogsBtn)
+                            }
                         }
                     }
                 }
@@ -305,28 +319,46 @@ private fun AdbLogRow(entry: AdbLogEntry) {
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.height(IntrinsicSize.Min),
             verticalAlignment = Alignment.Top
         ) {
-            Text(
-                text = timeStr,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(accent)
             )
-            Text(
-                text = "[${entry.tag}]",
-                style = MaterialTheme.typography.labelSmall,
-                color = accent
-            )
-            Text(
-                text = entry.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = timeStr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = entry.tag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent
+                    )
+                }
+                Text(
+                    text = entry.message,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
     }
+}
+
+private fun formatLogsForClipboard(logs: List<AdbLogEntry>): String {
+    val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    return logs.joinToString("\n") { "${fmt.format(Date(it.timestampMs))} [${it.tag}] ${it.message}" }
 }
 
 @Composable

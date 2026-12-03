@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,7 +32,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Cable
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
@@ -45,14 +56,17 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -69,9 +83,13 @@ import com.example.data.AppLanguage
 import com.example.ui.ConnectionStage
 import com.example.ui.DetectedUsbDevice
 import com.example.ui.MirrorUiState
+import com.example.ui.UiError
 import com.example.ui.strings.UiStrings
 import com.example.ui.theme.CriticalCoral
 import com.example.ui.theme.HairlineBorder
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.text.style.TextAlign
+import com.example.ui.theme.MutedSlate
 import com.example.ui.theme.SignalCyan
 import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.TelemetryAmber
@@ -85,6 +103,7 @@ fun ConnectDashboardScreen(
     onConnectDevice: (Int) -> Unit,
     onDisconnect: () -> Unit,
     onOpenMirror: () -> Unit,
+    onDismissError: () -> Unit,
     onToggleLanguage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -120,6 +139,15 @@ fun ConnectDashboardScreen(
             }
 
             item {
+                AnimatedVisibility(
+                    visible = state.connectionStage != ConnectionStage.IDLE &&
+                        state.connectionStage != ConnectionStage.ERROR
+                ) {
+                    ConnectionStepper(stage = state.connectionStage, strings = strings)
+                }
+            }
+
+            item {
                 AnimatedVisibility(visible = state.connectionStage == ConnectionStage.AWAITING_AUTHORIZATION) {
                     AwaitingAuthCard(
                         strings = strings,
@@ -129,8 +157,13 @@ fun ConnectDashboardScreen(
             }
 
             item {
-                AnimatedVisibility(visible = state.connectionStage == ConnectionStage.ERROR && !state.errorMessage.isNullOrBlank()) {
-                    ErrorBannerCard(message = state.errorMessage.orEmpty())
+                AnimatedVisibility(visible = state.error != null) {
+                    ErrorBannerCard(
+                        title = errorTitle(state.error, strings),
+                        detail = state.errorMessage.orEmpty(),
+                        dismissLabel = strings.dismissBtn,
+                        onDismiss = onDismissError
+                    )
                 }
             }
 
@@ -217,25 +250,35 @@ private fun DashboardHeader(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
+                Image(
+                    painter = painterResource(id = R.drawable.ic_mirrorbridge_logo_1796250000558),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when (state.connectionStage) {
-                                ConnectionStage.CONNECTED -> SuccessMint
-                                ConnectionStage.AWAITING_AUTHORIZATION,
-                                ConnectionStage.HANDSHAKING -> TelemetryAmber
-                                ConnectionStage.ERROR -> CriticalCoral
-                                else -> SignalCyan
-                            }
-                        )
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .border(1.dp, HairlineBorder, RoundedCornerShape(11.dp))
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = strings.appTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                PulseDot(
+                    color = when (state.connectionStage) {
+                        ConnectionStage.CONNECTED -> SuccessMint
+                        ConnectionStage.AWAITING_AUTHORIZATION,
+                        ConnectionStage.REQUESTING_PERMISSION,
+                        ConnectionStage.HANDSHAKING -> TelemetryAmber
+                        ConnectionStage.ERROR -> CriticalCoral
+                        else -> SignalCyan
+                    },
+                    pulsing = state.connectionStage == ConnectionStage.AWAITING_AUTHORIZATION ||
+                        state.connectionStage == ConnectionStage.HANDSHAKING ||
+                        state.connectionStage == ConnectionStage.REQUESTING_PERMISSION ||
+                        state.connectionStage == ConnectionStage.CONNECTED
                 )
             }
             Text(
@@ -265,6 +308,7 @@ private fun DashboardHeader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HeroBridgeCard(
     state: MirrorUiState,
@@ -371,23 +415,28 @@ private fun HeroBridgeCard(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 state.connectedTarget?.let { target ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = target.model,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = SignalCyan
-                            )
-                            Text(
-                                text = "Android ${target.androidVersion} • ${target.width}x${target.height}" +
-                                    (target.batteryPercent?.let { " • $it%" } ?: ""),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = target.model,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = SignalCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TelemetryChip(Icons.Default.PhoneAndroid, "Android ${target.androidVersion}", SignalCyan)
+                            TelemetryChip(Icons.Default.AspectRatio, "${target.width}x${target.height}", SignalCyan)
+                            target.batteryPercent?.let { level ->
+                                val low = level < 20
+                                TelemetryChip(
+                                    icon = if (low) Icons.Default.BatteryAlert else Icons.Default.BatteryFull,
+                                    text = "$level%",
+                                    tint = if (low) CriticalCoral else SuccessMint
+                                )
+                            }
                         }
                     }
                 }
@@ -475,25 +524,162 @@ private fun AwaitingAuthCard(strings: UiStrings, sha256: String) {
     }
 }
 
+private fun errorTitle(error: UiError?, strings: UiStrings): String = when (error) {
+    UiError.PERMISSION_DENIED -> strings.errPermissionDenied
+    UiError.NO_ADB_INTERFACE -> strings.errNoAdbInterface
+    UiError.AUTH_REJECTED -> strings.errAuthRejected
+    UiError.HANDSHAKE_FAILED -> strings.errHandshakeFailed
+    UiError.LINK_LOST -> strings.errLinkLost
+    null -> ""
+}
+
 @Composable
-private fun ErrorBannerCard(message: String) {
+private fun ErrorBannerCard(
+    title: String,
+    detail: String,
+    dismissLabel: String,
+    onDismiss: () -> Unit
+) {
     Card(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
         border = BorderStroke(1.dp, CriticalCoral.copy(alpha = 0.6f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("error_banner")
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = CriticalCoral)
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (detail.isNotBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.testTag("error_dismiss_button")) {
+                Icon(Icons.Default.Close, contentDescription = dismissLabel, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseDot(color: Color, pulsing: Boolean) {
+    val transition = rememberInfiniteTransition(label = "pulse")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulseProgress"
+    )
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(22.dp)) {
+        if (pulsing) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .scale(1f + progress * 1.4f)
+                    .alpha((1f - progress) * 0.5f)
+                    .clip(CircleShape)
+                    .background(color)
             )
+        }
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+    }
+}
+
+@Composable
+private fun TelemetryChip(icon: ImageVector, text: String, tint: Color) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, HairlineBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+            Text(text = text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+@Composable
+private fun ConnectionStepper(stage: ConnectionStage, strings: UiStrings) {
+    val labels = listOf(strings.stepPermission, strings.stepHandshake, strings.stepTrust, strings.stepStream)
+    // Index of the step in progress; labels.size means every step is done.
+    val active = when (stage) {
+        ConnectionStage.REQUESTING_PERMISSION -> 0
+        ConnectionStage.HANDSHAKING -> 1
+        ConnectionStage.AWAITING_AUTHORIZATION -> 2
+        ConnectionStage.CONNECTED -> labels.size
+        else -> -1
+    }
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("connection_stepper")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            labels.forEachIndexed { index, label ->
+                val done = index < active
+                val current = index == active
+                val color = when {
+                    done -> SuccessMint
+                    current -> TelemetryAmber
+                    else -> MutedSlate
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(color.copy(alpha = if (done || current) 1f else 0.35f))
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (done || current) color else MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

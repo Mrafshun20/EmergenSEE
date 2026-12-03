@@ -39,12 +39,24 @@ class H264NalStreamDecoder(
     private var totalFrames = 0L
     private var windowStartMs = System.currentTimeMillis()
 
+    /**
+     * Binds (or unbinds) the render target. A codec is bound to one Surface for life, so a new or
+     * destroyed Surface tears the codec down while keeping SPS/PPS - screenrecord only emits them
+     * once per stream - so decoding resumes as soon as a fresh Surface arrives.
+     * @return true if a running codec was torn down (the caller should restart the stream for a clean keyframe).
+     */
     @Synchronized
-    fun attachSurface(surface: Surface?) {
+    fun attachSurface(surface: Surface?): Boolean {
+        if (surface === outputSurface && (surface == null || started.get())) return false
         outputSurface = surface
-        if (surface != null && surface.isValid && spsNal != null && ppsNal != null && !started.get()) {
-            initializeCodec(surface, spsNal!!, ppsNal!!)
+        val tornDown = started.get()
+        if (tornDown) teardownCodec()
+        if (surface != null && surface.isValid) {
+            val sps = spsNal
+            val pps = ppsNal
+            if (sps != null && pps != null && !started.get()) initializeCodec(surface, sps, pps)
         }
+        return tornDown
     }
 
     @Synchronized
@@ -205,12 +217,16 @@ class H264NalStreamDecoder(
         }
     }
 
-    @Synchronized
-    fun release() {
+    private fun teardownCodec() {
         started.set(false)
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
         codec = null
+    }
+
+    @Synchronized
+    fun release() {
+        teardownCodec()
         streamBuffer.reset()
         spsNal = null
         ppsNal = null

@@ -1,10 +1,12 @@
 package com.example.adb
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,7 +47,8 @@ class AdbStream internal constructor(
 
     internal val openDeferred = CompletableDeferred<Unit>()
     internal val writeReadyChannel = Channel<Unit>(Channel.CONFLATED)
-    val incomingChunks = Channel<ByteArray>(capacity = 128)
+    // Unbounded on purpose: dropping a WRTE chunk would silently corrupt H.264 / screencap data.
+    val incomingChunks = Channel<ByteArray>(capacity = Channel.UNLIMITED)
 
     @Volatile
     var isClosed: Boolean = false
@@ -133,6 +136,10 @@ class AdbConnectionManager(
     var isConnected: Boolean = false
         private set
 
+    /** Invoked once (from an IO thread) when the USB link dies without an explicit close(). */
+    @Volatile
+    var onConnectionLost: ((String) -> Unit)? = null
+
     private val _awaitingAuth = MutableStateFlow(false)
     val awaitingAuth: StateFlow<Boolean> = _awaitingAuth.asStateFlow()
 
@@ -211,15 +218,30 @@ class AdbConnectionManager(
 
     private fun startReaderLoop() {
         readerJob = scope.launch(Dispatchers.IO) {
+            var fastFailures = 0
             try {
                 while (isActive && isConnected) {
+                    val startedAtNs = System.nanoTime()
                     val packet = try {
                         transport.readPacket(timeoutMs = 2_500)
-                    } catch (_: IOException) {
+                    } catch (e: IOException) {
                         if (!isConnected) break
-                        // Check if still alive; USB bulk IN returns -1 on idle timeout.
+                        // A bulk-IN idle timeout takes ~2.5 s. A failure that returns almost instantly
+                        // means the endpoint is dead (cable pulled / device reset) - stop spinning.
+                        val elapsedMs = (System.nanoTime() - startedAtNs) / 1_000_000
+                        if (elapsedMs < 400) {
+                            fastFailures++
+                            if (fastFailures >= 6) {
+                                reportConnectionLost(e.message ?: "USB read failed")
+                                break
+                            }
+                            delay(40)
+                        } else {
+                            fastFailures = 0
+                        }
                         continue
                     }
+                    fastFailures = 0
 
                     when (packet.command) {
                         AdbProtocol.A_OKAY -> {
@@ -245,15 +267,22 @@ class AdbConnectionManager(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (isConnected) {
-                    log("USB", "Transport read loop ended: ${e.message}", LogSeverity.ERROR)
-                }
+                reportConnectionLost(e.message ?: "Transport read loop failed")
             } finally {
                 streams.values.forEach { it.onRemoteClose() }
                 streams.clear()
             }
         }
+    }
+
+    private fun reportConnectionLost(reason: String) {
+        if (!isConnected) return
+        isConnected = false
+        log("USB", "Transport link lost: $reason", LogSeverity.ERROR)
+        onConnectionLost?.invoke(reason)
     }
 
     suspend fun openStream(destination: String, timeoutMs: Long = 6_000): AdbStream {

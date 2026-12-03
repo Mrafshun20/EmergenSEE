@@ -29,6 +29,7 @@ import com.example.mirror.DecoderStats
 import com.example.mirror.FrameBufferCaptureEngine
 import com.example.mirror.RemoteInputController
 import com.example.mirror.RemoteKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +45,15 @@ enum class ConnectionStage {
     AWAITING_AUTHORIZATION,
     CONNECTED,
     ERROR
+}
+
+/** Localizable failure categories; the raw technical text travels separately in `errorMessage`. */
+enum class UiError {
+    PERMISSION_DENIED,
+    NO_ADB_INTERFACE,
+    AUTH_REJECTED,
+    HANDSHAKE_FAILED,
+    LINK_LOST
 }
 
 data class DetectedUsbDevice(
@@ -72,6 +82,8 @@ data class MirrorUiState(
     val usbDevices: List<DetectedUsbDevice> = emptyList(),
     val connectionStage: ConnectionStage = ConnectionStage.IDLE,
     val errorMessage: String? = null,
+    val error: UiError? = null,
+    val connectedAtMs: Long? = null,
     val connectedTarget: ConnectedTargetInfo? = null,
     val decoderStats: DecoderStats = DecoderStats(),
     val fallbackBitmap: Bitmap? = null,
@@ -127,6 +139,7 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
                         _uiState.update {
                             it.copy(
                                 connectionStage = ConnectionStage.IDLE,
+                                error = UiError.PERMISSION_DENIED,
                                 errorMessage = "USB Host permission denied."
                             )
                         }
@@ -234,7 +247,8 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
             _uiState.update {
                 it.copy(
                     connectionStage = ConnectionStage.ERROR,
-                    errorMessage = "Target device does not expose ADB interface (0xFF/0x42/0x01). Enable USB Debugging."
+                    error = UiError.NO_ADB_INTERFACE,
+                    errorMessage = "No ADB interface (0xFF/0x42/0x01) exposed by the target."
                 )
             }
             return
@@ -245,7 +259,8 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
             _uiState.update {
                 it.copy(
                     connectionStage = ConnectionStage.REQUESTING_PERMISSION,
-                    errorMessage = null
+                    errorMessage = null,
+                    error = null
                 )
             }
             val permIntent = Intent(ACTION_USB_PERMISSION).setPackage(appContext.packageName)
@@ -268,6 +283,8 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
             it.copy(
                 connectionStage = ConnectionStage.HANDSHAKING,
                 errorMessage = null,
+                error = null,
+                connectedAtMs = null,
                 fallbackBitmap = null,
                 decoderStats = DecoderStats()
             )
@@ -283,6 +300,7 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
                     onLog = ::appendLog
                 )
                 adbManager = adb
+                adb.onConnectionLost = { reason -> handleLinkLost(reason) }
 
                 // Mirror awaiting-auth banner into UI state during RSA key negotiation
                 val authMonitorJob = launch {
@@ -330,7 +348,9 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
                     it.copy(
                         connectionStage = ConnectionStage.CONNECTED,
                         connectedTarget = info,
+                        connectedAtMs = System.currentTimeMillis(),
                         errorMessage = null,
+                        error = null,
                         showRescuePad = it.settings.autoOpenRescuePad
                     )
                 }
@@ -344,12 +364,20 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
                 )
 
                 engine.start(info.width, info.height, _uiState.value.settings)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 appendLog(AdbLogEntry(tag = "ERROR", message = "ADB session error: ${e.message}", severity = LogSeverity.ERROR))
                 disconnectInternal(silent = true)
+                val kind = if (e.message?.contains("RSA authentication") == true) {
+                    UiError.AUTH_REJECTED
+                } else {
+                    UiError.HANDSHAKE_FAILED
+                }
                 _uiState.update {
                     it.copy(
                         connectionStage = ConnectionStage.ERROR,
+                        error = kind,
                         errorMessage = e.message ?: "USB ADB handshake failed."
                     )
                 }
@@ -359,6 +387,35 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
 
     fun disconnect() {
         disconnectInternal(silent = false)
+    }
+
+    /** Called from the ADB reader thread when the cable is pulled or the target resets. */
+    private fun handleLinkLost(reason: String) {
+        viewModelScope.launch {
+            if (_uiState.value.connectionStage != ConnectionStage.CONNECTED) return@launch
+            disconnectInternal(silent = true)
+            _uiState.update {
+                it.copy(
+                    connectionStage = ConnectionStage.ERROR,
+                    connectedTarget = null,
+                    connectedAtMs = null,
+                    decoderStats = DecoderStats(),
+                    fallbackBitmap = null,
+                    error = UiError.LINK_LOST,
+                    errorMessage = reason
+                )
+            }
+        }
+    }
+
+    fun dismissError() {
+        _uiState.update {
+            it.copy(
+                error = null,
+                errorMessage = null,
+                connectionStage = if (it.connectionStage == ConnectionStage.ERROR) ConnectionStage.IDLE else it.connectionStage
+            )
+        }
     }
 
     private fun disconnectInternal(silent: Boolean) {
@@ -375,9 +432,11 @@ class MirrorBridgeViewModel(application: Application) : AndroidViewModel(applica
                 it.copy(
                     connectionStage = ConnectionStage.IDLE,
                     connectedTarget = null,
+                    connectedAtMs = null,
                     decoderStats = DecoderStats(),
                     fallbackBitmap = null,
-                    errorMessage = null
+                    errorMessage = null,
+                    error = null
                 )
             }
         }

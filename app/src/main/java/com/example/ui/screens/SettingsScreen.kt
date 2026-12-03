@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.AppLanguage
 import com.example.data.CaptureEngineMode
 import com.example.data.MirrorSettings
@@ -36,6 +39,7 @@ import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.SignalCyan
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: MirrorSettings,
@@ -70,7 +74,10 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         FilterChip(
                             selected = settings.captureMode == CaptureEngineMode.HYBRID_H264,
                             onClick = { onSetCaptureMode(CaptureEngineMode.HYBRID_H264) },
@@ -85,13 +92,22 @@ fun SettingsScreen(
                         )
                     }
 
+                    Text(
+                        text = strings.settingsEngineHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = strings.settingsResolution,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         ResolutionPreset.entries.forEach { preset ->
                             FilterChip(
                                 selected = settings.resolutionPreset == preset,
@@ -168,7 +184,10 @@ fun SettingsScreen(
 
             item {
                 SettingsSectionCard(title = strings.settingsLanguageTitle) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         FilterChip(
                             selected = settings.language == AppLanguage.PERSIAN,
                             onClick = { onSetLanguage(AppLanguage.PERSIAN) },
@@ -182,6 +201,21 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("setting_lang_en")
                         )
                     }
+                }
+            }
+
+            item {
+                SettingsSectionCard(title = strings.aboutTitle) {
+                    Text(
+                        text = strings.aboutBody,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${strings.versionLabel} ${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SignalCyan
+                    )
                 }
             }
 
